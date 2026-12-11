@@ -22,11 +22,6 @@
 #define TILE_DIM 32
 const double MAXEPS = 0.01;
 
-/*#define nx 384
-#define ny 384
-#define nz 384*/
-
-
 __global__ void compute_i_kernel(double* __restrict__ A, int nx, int ny, int nz) {
 
     int j = blockIdx.y * blockDim.y + threadIdx.y;
@@ -53,27 +48,6 @@ __global__ void compute_j_kernel(double* __restrict__ A, int nx, int ny, int nz)
         }
     }
 }
-
-/*__global__ void compute_k_kernel(double* __restrict__ A, double* __restrict__ diff) {
-
-    int i = blockIdx.y * blockDim.y + threadIdx.y;
-    int j = blockIdx.x * blockDim.x + threadIdx.x;
-
-    if (i > 0 && i < nx - 1 && j > 0 && j < ny - 1) {
-        double max_diff = 0.0;
-
-        for (int k = 1; k < nz - 1; k++) {
-            size_t c = (size_t)i * ny * nz + j * nz + k;
-            double tmp1 = (A[c - 1] + A[c + 1]) / 2.0;
-            double tmp_diff = fabs(A[c] - tmp1);
-            max_diff = fmax(max_diff, tmp_diff);
-            A[c] = tmp1;
-        }
-
-        size_t d = (size_t)(i - 1) * (ny - 2) + (j - 1);
-        diff[d] = max_diff;
-    }
-}*/
 
 __global__ void compute_k_shared_kernel(double* __restrict__ A, double* __restrict__ diff, int nx, int ny, int nz) {
     __shared__ double tile[TILE_DIM][TILE_DIM + 1]; // j, k dim
@@ -196,10 +170,6 @@ double adi_gpu(double* d_A, int itmax, int nx, int ny, int nz) {
         (nz + block.x - 1) / block.x,
         (nx + block.y - 1) / block.y
     );
-    /*dim3 grid_k(
-        (ny + block.x - 1) / block.x,
-        (nx + block.y - 1) / block.y
-    );*/
     dim3 block_k(TILE_DIM);
     dim3 grid_k((ny + TILE_DIM - 1) / TILE_DIM, nx - 2);
 
@@ -296,8 +266,8 @@ int main(int argc, char** argv) {
     }
 
     size_t count = (size_t)nx * ny * nz;
-    printf(" Selected dimensions: %d x %d x %d\n (array: %.2f GiB total)\n", nx, ny, nz,
-            3.0 * count * sizeof(double) / (1024.0 * 1024.0 * 1024.0));
+    printf(" Selected dimensions: %d x %d x %d\n (memory: %.2f GiB total)\n", nx, ny, nz,
+            2.0 * count * sizeof(double) / (1024.0 * 1024.0 * 1024.0));
     size_t bytes = count * sizeof(double);
     double* A = (double*)malloc(bytes);
     double* A_cpu = NULL;
