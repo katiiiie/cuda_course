@@ -70,7 +70,7 @@ __global__ void jacobi3d_kernel(double* __restrict__ A,
     }
 }
 
-double run_gpu(double *d_A, double *d_B, int L, int itmax) {
+double run_gpu(double *d_A, double *d_B, double **res, int L, int itmax) {
     double eps = 0.0;
     size_t count = L * L * L;
     dim3 block(8, 8, 4);
@@ -88,23 +88,21 @@ double run_gpu(double *d_A, double *d_B, int L, int itmax) {
         eps = 0.0;
 
         compute_diff_kernel<<<grid, block>>>(d_A, d_B, ptrdiff, L);
-        //SAFE_CALL(cudaDeviceSynchronize());
         SAFE_CALL(cudaGetLastError());
 
         eps = thrust::reduce(diff.begin(), diff.end(), 0.0, thrust::maximum<double>());
 
-        copy_kernel<<<grid, block>>>(d_B, d_A, L);
-        //SAFE_CALL(cudaDeviceSynchronize());
-        SAFE_CALL(cudaGetLastError());
+        /*copy_kernel<<<grid, block>>>(d_B, d_A, L);
+        SAFE_CALL(cudaGetLastError());*/
+        std::swap(d_A, d_B);
 
         jacobi3d_kernel<<<grid, block>>>(d_A, d_B, L);
-        //SAFE_CALL(cudaDeviceSynchronize());
         SAFE_CALL(cudaGetLastError());
 
         printf(" GPU IT = %4d   EPS = %14.7E\n", (int)it, eps);
         if (eps < MAXEPS) break;
     }
-
+    *res = d_B;
     return eps;
 }
 
@@ -184,7 +182,11 @@ int main(int argc, char** argv) {
 
     if (argc == 2 && !strcmp(argv[1], "--cpu")) mode_cpu = 1;
     else if (argc == 2 && !strcmp(argv[1], "--compare")) mode_compare = 1;
-    else mode_gpu = 1;
+    else if (argc == 2 && !strcmp(argv[1], "--gpu")) mode_gpu = 1;
+    else {
+        fprintf(stderr, "Usage: %s --cpu | --gpu | --compare\n", argv[0]);
+        return 1;
+    }
 
     double startt, endt;
     int L = 384;
@@ -213,11 +215,15 @@ int main(int argc, char** argv) {
 
     double *A = (double*)malloc(bytes);
     double *B = (double*)malloc(bytes);
-    double *B_gpu = (double*)malloc(bytes);
+    double *B_cpu = NULL;
 
-    if (!A || !B || !B_gpu) {
+    if (mode_compare) {
+        B_cpu = (double*)malloc(bytes);
+    }
+
+    if (!A || !B || (mode_compare && !B_cpu)) {
         fprintf(stderr, "malloc failed\n");
-        free(A); free(B); free(B_gpu);
+        free(A); free(B); free(B_cpu);
         return 1;
     }
 
@@ -232,27 +238,34 @@ int main(int argc, char** argv) {
 
     if (mode_gpu || mode_compare) {
         double *d_A, *d_B;
-        
-        init(A, B_gpu, L);
+        if (mode_compare) {
+            memcpy(B_cpu, B, bytes);
+        }
+
+        init(A, B, L);
         SAFE_CALL(cudaMalloc(&d_A, bytes));
         SAFE_CALL(cudaMalloc(&d_B, bytes));
         SAFE_CALL(cudaMemcpy(d_A, A, bytes, cudaMemcpyHostToDevice));
-        SAFE_CALL(cudaMemcpy(d_B, B_gpu, bytes, cudaMemcpyHostToDevice));
+        SAFE_CALL(cudaMemcpy(d_B, B, bytes, cudaMemcpyHostToDevice));
 
+        double *d_result = NULL;
         startt = omp_get_wtime();
-        double eps_gpu = run_gpu(d_A, d_B, L, ITMAX);
+        double eps_gpu = run_gpu(d_A, d_B, &d_result, L, ITMAX);
         endt = omp_get_wtime();
         
-        if (B_gpu) SAFE_CALL(cudaMemcpy(B_gpu, d_B, bytes, cudaMemcpyDeviceToHost));
+        if (B) SAFE_CALL(cudaMemcpy(B, d_result, bytes, cudaMemcpyDeviceToHost));
         printf(" GPU: L=%d  eps=%.7E  time=%.3f s\n", L, eps_gpu, endt - startt);
 
         if (mode_compare) {
-            int ok = compare_arrays(B, B_gpu, count, 1e-12);
+            int ok = compare_arrays(B, B_cpu, count, 1e-12);
             printf(" Compare: %s\n", ok ? "SUCCESSFUL" : "UNSUCCESSFUL");
         }
+        cudaFree(d_A);
+        cudaFree(d_B);
     }
 
-    free(B_gpu); free(A); free(B);
+    if (mode_compare) free(B_cpu);
+    free(A); free(B);
 
     return 0;
 }
